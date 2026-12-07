@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -19,7 +20,7 @@ public interface ICalendarSource
     Task<CalendarData> GetAsync(DateTime start, DateTime end, CancellationToken ct = default);
 }
 
-// Reads the signed-in user's calendar from the Outlook REST API (the same API Outlook on the web uses).
+// Uses the signed-in user's Outlook REST API (the same API Outlook on the web uses).
 sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client = null) : ICalendarSource
 {
     const string Select = "Subject,Start,End,Categories,IsOnlineMeeting,OnlineMeeting,OnlineMeetingUrl,ShowAs,ResponseStatus,Location,Organizer,IsAllDay,IsCancelled,Type,WebLink,IsOrganizer,BodyPreview,SeriesMasterId";
@@ -52,17 +53,45 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
 
     async Task<JsonNode> GetJsonAsync(string url, CancellationToken ct)
     {
+        using var res = await SendAsync(HttpMethod.Get, url, null, ct);
+        return JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))!;
+    }
+
+    public async Task RespondAsync(string eventId, string response, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        var action = response switch
+        {
+            "accept" => "accept",
+            "decline" => "decline",
+            "tentativelyAccept" => "tentativelyaccept",
+            _ => throw new ArgumentException("Unsupported invite response.", nameof(response))
+        };
+        using var res = await SendAsync(HttpMethod.Post,
+            $"{tokens.Host}/api/v2.0/me/events/{Uri.EscapeDataString(eventId)}/{action}",
+            new { SendResponse = true }, ct);
+    }
+
+    async Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, object? body, CancellationToken ct)
+    {
         for (var attempt = 0; ; attempt++)
         {
             var token = await tokens.GetTokenAsync();
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            using var req = new HttpRequestMessage(method, url);
+            if (body != null) req.Content = JsonContent.Create(body, options: JsonSerializerOptions.Default);
             var parts = token.Split(' ', 2);
             req.Headers.Authorization = new AuthenticationHeaderValue(parts[0], parts[1]);
             req.Headers.Add("Prefer", $"outlook.timezone=\"{TimeZoneInfo.Local.Id}\"");
-            using var res = await http.SendAsync(req, ct);
-            if (res.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { tokens.Invalidate(); continue; }
-            res.EnsureSuccessStatusCode();
-            return JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))!;
+            var res = await http.SendAsync(req, ct);
+            if (res.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+            {
+                res.Dispose();
+                tokens.Invalidate();
+                continue;
+            }
+            try { res.EnsureSuccessStatusCode(); }
+            catch { res.Dispose(); throw; }
+            return res;
         }
     }
 

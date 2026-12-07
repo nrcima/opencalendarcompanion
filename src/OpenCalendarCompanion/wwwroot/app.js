@@ -12,7 +12,7 @@ function load(start, end) {
   if (demo) return Promise.resolve(demoData(start, end));
   const id = nextId++;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, eventUpdates: new Map() });
     send({ type: "load", id, start: localIso(start), end: localIso(end) });
   });
 }
@@ -20,11 +20,14 @@ function load(start, end) {
 if (host) {
   host.addEventListener("message", (e) => {
     const m = e.data;
-    if (m.type === "data" || m.type === "error") {
+    if (m.type === "data" || m.type === "eventResponse" || m.type === "error") {
       const p = pending.get(m.id);
       if (!p) return;
       pending.delete(m.id);
-      m.type === "data" ? p.resolve(m) : p.reject(new Error(m.message));
+      if (m.type === "data" && p.eventUpdates.size) {
+        m.events = m.events.map((ev) => p.eventUpdates.has(ev.id) ? { ...ev, ...p.eventUpdates.get(ev.id) } : ev);
+      }
+      m.type === "error" ? p.reject(new Error(m.message)) : p.resolve(m);
     } else if (m.type === "refresh") {
       refresh(true);
     } else if (m.type === "shown") {
@@ -69,27 +72,48 @@ const fmtMonthYear = fmt({ month: "long", year: "numeric" });
 const fmtAgendaDay = fmt({ weekday: "long", month: "long", day: "numeric" });
 
 // ---------- colors ----------
-const PRESETS = ["#C50F1F", "#A74109", "#FF8C00", "#EAA300", "#13A10E", "#00B7C3", "#73AA24", "#00BCF2", "#7160E8", "#E43BA6",
-  "#859599", "#005B70", "#7A7574", "#5D5A58", "#393939", "#750B1C", "#DA3B01", "#4D291C", "#C19C00", "#0B6A0B",
-  "#006666", "#498205", "#003966", "#401B6C", "#77004D"];
-const DEFAULT_COLOR = "#0078D4";
+// Outlook's Preset0..24 order; Fluent primary, tint40, tint60, shade30 and shade40.
+// https://learn.microsoft.com/graph/api/resources/outlookcategory
+// https://github.com/microsoft/fluentui/blob/master/packages/tokens/src/global/colors.ts
+const PRESETS = [
+  ["#d13438", "#f1bbbc", "#fdf6f6", "#751d1f", "#3f1011"], // Red
+  ["#f7630c", "#fdcfb4", "#fff9f5", "#8a3707", "#4a1e04"], // Orange
+  ["#8e562e", "#ddc3b0", "#faf7f4", "#50301a", "#2b1a0e"], // Brown
+  ["#eaa300", "#f9e2ae", "#fefbf4", "#835b00", "#463100"], // Yellow
+  ["#13a10e", "#a7e3a5", "#f2fbf2", "#0b5a08", "#063004"], // Green
+  ["#00b7c3", "#a6e9ed", "#f2fcfd", "#00666d", "#00373a"], // Teal
+  ["#73aa24", "#cfe5af", "#f8fcf4", "#405f14", "#23330b"], // Olive
+  ["#0078d4", "#a9d3f2", "#f3f9fd", "#004377", "#002440"], // Blue
+  ["#5c2e91", "#c6b1de", "#f7f4fb", "#341a51", "#1c0e2b"], // Purple
+  ["#c50f1f", "#eeacb2", "#fdf3f4", "#6e0811", "#3b0509"], // Cranberry
+  ["#859599", "#d8dfe0", "#fafbfb", "#4a5356", "#282d2e"], // Steel
+  ["#005b70", "#94c8d4", "#eff7f9", "#00333f", "#001b22"], // Dark steel
+  ["#7a7574", "#d7d4d4", "#faf9f9", "#444241", "#252323"], // Gray
+  ["#5d5a58", "#cecccb", "#f8f8f8", "#343231", "#1c1b1a"], // Dark gray
+  ["#393939", "#c4c4c4", "#f7f7f7", "#202020", "#111111"], // Black
+  ["#750b1c", "#d69ca5", "#f9f0f2", "#420610", "#230308"], // Dark red
+  ["#da3b01", "#f4bfab", "#fdf6f3", "#7a2101", "#411200"], // Dark orange
+  ["#4d291c", "#caada3", "#f8f3f2", "#2b1710", "#170c08"], // Dark brown
+  ["#c19c00", "#ecdfa5", "#fdfbf2", "#6c5700", "#3a2f00"], // Dark yellow
+  ["#0b6a0b", "#9ad29a", "#f0f9f0", "#063b06", "#032003"], // Dark green
+  ["#006666", "#92d1d1", "#eff9f9", "#003939", "#001f1f"], // Dark teal
+  ["#498205", "#bdd99b", "#f6faf0", "#294903", "#162702"], // Dark olive
+  ["#003966", "#92b5d1", "#eff4f9", "#002039", "#00111f"], // Dark blue
+  ["#401b6c", "#b9a3d3", "#f5f2f9", "#240f3c", "#130820"], // Dark purple
+  ["#77004d", "#d696c0", "#faf0f6", "#43002b", "#240017"], // Dark cranberry
+];
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
-function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
-function mix(hex, toward, amount) {
-  const a = hexToRgb(hex), b = hexToRgb(toward);
-  return "#" + a.map((v, i) => Math.round(v + (b[i] - v) * amount).toString(16).padStart(2, "0")).join("");
-}
 function colorVars(ev) {
   const preset = ev.category && state.categories[ev.category];
   const m = preset && /^Preset(\d+)$/i.exec(preset);
-  const base = m ? PRESETS[+m[1]] || DEFAULT_COLOR : DEFAULT_COLOR;
+  const [accent, lightFill, lightStripe, darkFill, darkStripe] = (m && PRESETS[+m[1]]) || PRESETS[7];
   if (dark.matches) {
-    return { "--accent": mix(base, "#ffffff", 0.1), "--fill": mix(base, "#000000", 0.38), "--fill-2": mix(base, "#000000", 0.6),
-      "--edge": mix(base, "#000000", 0.5), "--ink": "#ffffff", "--ink-2": "rgba(255,255,255,.88)" };
+    return { "--accent": lightFill, "--fill": darkFill, "--fill-2": darkStripe,
+      "--edge": accent, "--ink": "#ffffff", "--ink-2": "#f5f5f5" };
   }
-  return { "--accent": base, "--fill": mix(base, "#ffffff", 0.8), "--fill-2": mix(base, "#ffffff", 0.92),
-    "--edge": mix(base, "#ffffff", 0.55), "--ink": "#242424", "--ink-2": "#424242" };
+  return { "--accent": accent, "--fill": lightFill, "--fill-2": lightStripe,
+    "--edge": accent, "--ink": "#242424", "--ink-2": "#333333" };
 }
 
 // ---------- tiny DOM helper (always textContent, never innerHTML for event data) ----------
@@ -614,6 +638,42 @@ function renderPicker() {
 
 // ---------- actions ----------
 function join(ev) { send({ type: "join", url: ev.joinUrl }); }
+const responding = new Set();
+async function respondToEvent(ev, response) {
+  if (responding.has(ev.id)) return;
+  if (demo) { toast("Invite responses aren't available in demo mode."); return; }
+  responding.add(ev.id);
+  try {
+    const id = nextId++;
+    await new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      send({ type: "respondToEvent", id, eventId: ev.id, response });
+    });
+    const status = {
+      accept: { response: "Accepted", showAs: "Busy" },
+      decline: { response: "Declined", showAs: "Free" },
+      tentativelyAccept: { response: "TentativelyAccepted", showAs: "Tentative" },
+    }[response];
+    const update = (event) => event.id === ev.id ? { ...event, ...status } : event;
+    state.events = state.events.map(update);
+    if (state.search?.events) state.search.events = state.search.events.map(update);
+    // Reads already in flight must not undo the response when their older snapshot arrives.
+    for (const request of pending.values()) request.eventUpdates?.set(ev.id, status);
+    const scrollTop = $("scroller").scrollTop;
+    render();
+    $("scroller").scrollTop = scrollTop;
+    toast("Response sent.");
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't respond to the invite: " + err.message);
+  } finally {
+    responding.delete(ev.id);
+  }
+}
+function followEvent(ev) {
+  send({ type: "open", url: ev.webLink.replace("/calendar/applink/item/", "/calendar/item/") });
+  toast("Choose Follow in Outlook on the web.");
+}
 // Teams is offered only when its desktop app is installed; otherwise a saved Teams choice opens the web.
 const eventOpener = () => state.opener === "teams" && !state.teamsAvailable ? "web" : state.opener;
 function openEvent(ev) {
@@ -656,9 +716,11 @@ function toast(text) {
 function showMenu(x, y, items) {
   hideTooltip();
   const el = $("menu");
-  el.replaceChildren(...items.filter(Boolean).map((it) => it === "-" ? h("hr") :
+  const menuItem = (it) => it === "-" ? h("hr") : it.items ?
+    h("div", { role: "group", "aria-label": it.label }, ...it.items.map(menuItem)) :
     h("button", { role: "menuitem", ...it[2], disabled: !it[1],
-      onclick: it[1] && (() => { hideMenu(); it[1](); }) }, it[0])));
+      onclick: it[1] && (() => { hideMenu(); it[1](); }) }, it[0]);
+  el.replaceChildren(...items.filter(Boolean).map(menuItem));
   el.hidden = false;
   const r = el.getBoundingClientRect();
   el.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + "px";
@@ -669,12 +731,23 @@ function hideMenu() { $("menu").hidden = true; }
 
 function eventMenu(e, ev) {
   e.preventDefault();
-  showMenu(e.clientX, e.clientY, [
+  const items = [
     ev.joinUrl && ["Join", () => join(ev)],
     ev.joinUrl && ["Copy meeting link", () => { send({ type: "copy", text: ev.joinUrl }); toast("Join link copied"); }],
     (ev.webLink || eventOpener() !== "web") && [eventOpener() === "teams" ? "Open in Teams" : "Open in Outlook", () => openEvent(ev)],
     ev.organizerEmail && !ev.isOrganizer && ["Email organizer", () => send({ type: "mail", to: ev.organizerEmail, subject: ev.subject })],
-  ]);
+  ].filter(Boolean);
+  if (!ev.isOrganizer && !ev.isCancelled && ev.organizerEmail) {
+    const available = !responding.has(ev.id);
+    if (items.length) items.push("-");
+    items.push({ label: "Respond to invite", items: [
+      ["Accept", available && (() => respondToEvent(ev, "accept"))],
+      ["Decline", available && (() => respondToEvent(ev, "decline"))],
+      ["Tentatively accept", available && (() => respondToEvent(ev, "tentativelyAccept"))],
+      ["Follow", available && ev.webLink && (() => followEvent(ev))],
+    ] });
+  }
+  showMenu(e.clientX, e.clientY, items);
 }
 
 // ---------- wiring ----------

@@ -32,6 +32,18 @@ static class Program
                             popup.Post(new { type = "error", id, message = ex.Message });
                         }
                         break;
+                    case "respondToEvent":
+                        var responseId = m.GetProperty("id").GetInt32();
+                        try
+                        {
+                            await source.RespondAsync(PopupForm.Str(m, "eventId"), PopupForm.Str(m, "response"));
+                            popup.Post(new { type = "eventResponse", id = responseId });
+                        }
+                        catch (Exception ex)
+                        {
+                            popup.Post(new { type = "error", id = responseId, message = ex.Message });
+                        }
+                        break;
                     case "openEvent": OpenEvent(app, m); break;
                     case "newEvent": NewEvent(PopupForm.Str(m, "opener")); break;
                     case "getTeamsAvailable": popup.Post(new { type = "teamsAvailable", available = TeamsAvailable() }); break;
