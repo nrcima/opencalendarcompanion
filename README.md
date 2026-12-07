@@ -2,7 +2,7 @@
 
 Tiny Windows apps that you pin to your taskbar. Click **Open Calendar Companion** to see your Microsoft 365 calendar and join meetings with one click, without opening Outlook. Click **Open People Companion** to find people, see their contact details, and explore your org chart. Click **Open Files Companion** to search Microsoft 365 files and open them in a desktop app or browser.
 
-They are unofficial, open-source, read-only stand-ins for the Microsoft 365 "Calendar", "People", and "Files" companion apps, built to look and feel like them.
+They are unofficial, open-source stand-ins for the Microsoft 365 "Calendar", "People", and "Files" companion apps, built to look and feel like them.
 
 **This is an independent project. It is not a Microsoft product and is not affiliated with, endorsed by, or supported by Microsoft.**
 
@@ -41,11 +41,12 @@ Each app checks GitHub for a new version a few seconds after it starts, and asks
 - **Search** across subject, location, organizer, and body preview.
 - **Hover over an event** to see its full subject, time, location, and organizer.
 - **Right-click an event** to join it, copy the meeting link, open it in Outlook or Teams, or email the organizer.
+- **Respond to invites** from one right-click menu group: **Accept**, **Decline**, **Tentatively accept**, or **Follow**. The first three send a response to the organizer and immediately update that invite in day, agenda, and search views after confirmation, without reloading the calendar. Follow opens the invite in Outlook on the web, where you choose **Follow**; it does not send a response from the companion.
 - **Dock as a sidebar** on the left or right edge, always visible or auto-hidden. Drag the inner edge to resize.
-- Follows the Windows light or dark theme. Options to start with Windows (quietly, in the background) and to switch accounts.
+- Follows the Windows light or dark theme with Outlook-style Fluent surfaces and category colors. All 25 Outlook category presets retain their color families in both modes; uncategorized events use Outlook blue. This does not sync a personalized Outlook theme. Options to start with Windows (quietly, in the background) and to switch accounts.
 - Closing its taskbar window, or **Exit** from the tray menu, quits the app.
 
-Read-only by design. Creating or editing events opens Outlook on the web by default. The **...** menu can switch this to Outlook Classic, which opens the matching appointment directly (if it can't find it, the event opens on the web instead), or to Teams when the Teams app is installed.
+Creating or editing events opens Outlook on the web by default. The **...** menu can switch this to Outlook Classic, which opens the matching appointment directly (if it can't find it, the event opens on the web instead), or to Teams when the Teams app is installed.
 
 **Keep open** in the **...** menu turns the popup into a normal window: it stays open when you click away, and you can drag it by its header to keep your calendar on a second monitor. Dragging the header of the undocked popup also turns Keep open on.
 

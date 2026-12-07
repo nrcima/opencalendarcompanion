@@ -22,7 +22,7 @@ class Element {
     this.hidden = false;
     this.scrollTop = 0;
     this.clientWidth = 400;
-    this.style = { setProperty() {} };
+    this.style = { setProperty: (name, value) => { this.style[name] = value; } };
     this.classList = { add: (value) => { this.className += " " + value; } };
   }
   append(...children) { this.children.push(...children); }
@@ -41,10 +41,11 @@ class Element {
   }
 }
 
-function calendar(storage = new Map(), saveError = null) {
+function calendar(storage = new Map(), saveError = null, prefersDark = false) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)].map((m) => [m[1], new Element()]));
   elements.get("menu").hidden = true;
   const messages = [], errors = [], timers = new Map(), documentListeners = {}, windowListeners = {};
+  const media = { matches: prefersDark, addEventListener: (_, fn) => { media.onchange = fn; } };
   let onMessage, timerId = 0;
   const context = createContext({
     document: {
@@ -72,7 +73,7 @@ function calendar(storage = new Map(), saveError = null) {
     },
     DOMException, URLSearchParams,
     console: { error: (...args) => errors.push(args) },
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    matchMedia: () => media,
     getComputedStyle: () => ({ getPropertyValue: () => "64" }),
     addEventListener: (name, fn) => { windowListeners[name] = fn; },
     setInterval() {},
@@ -92,6 +93,7 @@ function calendar(storage = new Map(), saveError = null) {
     get, choose, messages, errors, storage, documentListeners, windowListeners,
     receive: (data) => onMessage({ data }),
     read: (expression) => runInContext(expression, context),
+    setDark: (on) => { media.matches = on; media.onchange(); },
     reply: async (events, request = messages.filter((m) => m.type === "load").at(-1)) => {
       onMessage({ data: { type: "data", id: request.id, events, categories: {} } });
       await Promise.resolve();
@@ -348,4 +350,217 @@ test("menus close when the title bar is pressed, the window loses focus, or the 
   app.get("more").click();
   app.get("more").click();
   assert.equal(menu.hidden, true);
+});
+
+const invite = { ...timed, organizerEmail: "organizer@example.com",
+  webLink: "https://outlook.office.com/calendar/applink/item/invite%2Fid" };
+function inviteMenu(app, ev = invite) {
+  app.read(`eventMenu({ preventDefault() {}, clientX: 10, clientY: 20 }, ${JSON.stringify(ev)})`);
+  return app.get("menu").children.find((c) => c.attributes.role === "group");
+}
+
+test("invite responses form one separated group, absent for organizers, appointments and cancellations", () => {
+  const app = calendar();
+  const group = inviteMenu(app);
+  assert.equal(group.attributes["aria-label"], "Respond to invite");
+  assert.deepEqual(group.children.map((c) => c.textContent), ["Accept", "Decline", "Tentatively accept", "Follow"]);
+  const children = app.get("menu").children;
+  assert.equal(children.at(-2).tagName, "HR");
+  assert.equal(children.at(-1), group);
+  for (const extra of [{ isOrganizer: true }, { isCancelled: true }, { organizerEmail: null }]) {
+    assert.equal(inviteMenu(app, { ...invite, ...extra }), undefined);
+  }
+  assert.equal(inviteMenu(app, { ...invite, isAllDay: true }).children.length, 4);
+});
+
+for (const [label, response, status, showAs] of [
+  ["Accept", "accept", "Accepted", "Busy"],
+  ["Decline", "decline", "Declined", "Free"],
+  ["Tentatively accept", "tentativelyAccept", "TentativelyAccepted", "Tentative"],
+]) {
+  test(`${label} immediately updates only the affected invite after confirmation`, async () => {
+    const app = calendar();
+    const initial = { ...invite,
+      response: response === "tentativelyAccept" ? "Accepted" : "NotResponded",
+      showAs: response === "tentativelyAccept" ? "Busy" : "Tentative" };
+    await app.reply([initial, longTimed]);
+    const unrelated = app.read("state.events[1]");
+    app.get("scroller").scrollTop = 300;
+    inviteMenu(app, initial).children.find((c) => c.textContent === label).click();
+    const request = app.messages.at(-1);
+    assert.equal(request.type, "respondToEvent");
+    assert.equal(request.eventId, invite.id);
+    assert.equal(request.response, response);
+    assert.equal(app.get("menu").hidden, true);
+    assert.equal(app.messages.filter((m) => m.type === "load").length, 1);
+    assert.equal(app.read("state.events[0].response"), initial.response);
+    const group = inviteMenu(app);
+    assert.ok(group.children.every((c) => c.attributes.disabled === true));
+    group.children[0].click();
+    assert.equal(app.messages.at(-1), request);
+
+    app.receive({ type: "eventResponse", id: request.id });
+    await Promise.resolve();
+    assert.equal(app.get("toast").textContent, "Response sent.");
+    assert.equal(app.messages.at(-1), request);
+    assert.equal(app.read("state.events[0].response"), status);
+    assert.equal(app.read("state.events[0].showAs"), showAs);
+    assert.equal(app.read("state.events[1]"), unrelated);
+    assert.equal(app.get("scroller").scrollTop, 300);
+    const card = app.get("scroller").children[0].children.find((c) => c.textContent.includes(invite.subject));
+    const classes = card.className.split(" ");
+    assert.equal(classes.includes("tentative"), response === "tentativelyAccept");
+    assert.equal(classes.includes("declined"), response === "decline");
+    assert.equal(classes.includes("free"), response === "decline");
+    assert.ok(inviteMenu(app).children.every((c) => !c.attributes.disabled));
+  });
+}
+
+test("response errors preserve the invite, show the error, and allow retry", async () => {
+  const app = calendar();
+  await app.reply([invite]);
+  inviteMenu(app).children[0].click();
+  const request = app.messages.at(-1);
+  app.receive({ type: "error", id: request.id, message: "HTTP 403" });
+  await Promise.resolve();
+  assert.equal(app.get("toast").textContent, "Couldn't respond to the invite: HTTP 403");
+  assert.equal(app.errors.length, 1);
+  assert.equal(app.messages.at(-1), request);
+  assert.equal(app.read("state.events[0].id"), invite.id);
+  assert.equal(app.read("state.events[0].response"), invite.response);
+  assert.equal(app.read("state.events[0].showAs"), invite.showAs);
+  inviteMenu(app).children[0].click();
+  assert.equal(app.messages.at(-1).type, "respondToEvent");
+  assert.notEqual(app.messages.at(-1).id, request.id);
+});
+
+test("confirmed responses update search and agenda caches without clearing the query or reloading", async () => {
+  const app = calendar();
+  await app.reply([invite]);
+  app.search("team");
+  await app.reply([invite]);
+  const search = app.read("state.search");
+  const loads = app.messages.filter((m) => m.type === "load").length;
+  app.get("scroller").scrollTop = 120;
+  inviteMenu(app).children[1].click();
+  app.receive({ type: "eventResponse", id: app.messages.at(-1).id });
+  await Promise.resolve();
+
+  assert.equal(app.read("state.search"), search);
+  assert.equal(app.read("state.query"), "team");
+  assert.equal(app.read("state.search.events[0].response"), "Declined");
+  assert.equal(app.read("state.events[0].response"), "Declined");
+  assert.equal(app.messages.filter((m) => m.type === "load").length, loads);
+  assert.equal(app.get("scroller").scrollTop, 120);
+  const searchCard = app.get("scroller").children[0].children.find((c) => c.className.includes("ag-item"));
+  assert.ok(searchCard.className.includes("declined"));
+  assert.equal(app.get("upNext").hidden, true);
+
+  app.search("");
+  app.choose("viewBtn", "Agenda");
+  const agendaCard = app.get("scroller").children[0].children.find((c) => c.className.includes("ag-item"));
+  assert.ok(agendaCard.className.includes("declined"));
+});
+
+test("all-day invite styling updates immediately after a tentative response", async () => {
+  const app = calendar();
+  const initial = { ...invite, ...allDay, organizerEmail: invite.organizerEmail };
+  await app.reply([initial]);
+  inviteMenu(app, initial).children[2].click();
+  app.receive({ type: "eventResponse", id: app.messages.at(-1).id });
+  await Promise.resolve();
+  assert.ok(app.get("allDay").children[0].className.includes("tentative"));
+  assert.equal(app.read("state.events[0].response"), "TentativelyAccepted");
+});
+
+for (const view of ["calendar", "search"]) {
+  test(`an older in-flight ${view} read cannot undo a confirmed invite response`, async () => {
+    const app = calendar();
+    await app.reply([invite]);
+    inviteMenu(app).children[2].click();
+    const responseRequest = app.messages.at(-1);
+    if (view === "calendar") app.choose("more", "Refresh");
+    else app.search("team");
+    const loadRequest = app.messages.at(-1);
+    assert.equal(loadRequest.type, "load");
+
+    app.receive({ type: "eventResponse", id: responseRequest.id });
+    await Promise.resolve();
+    await app.reply([invite], loadRequest);
+
+    assert.equal(app.read("state.events[0].response"), "TentativelyAccepted");
+    if (view === "search") assert.equal(app.read("state.search.events[0].response"), "TentativelyAccepted");
+    const card = app.get("scroller").children[0].children.find((c) => c.textContent.includes(invite.subject));
+    assert.ok(card.className.includes("tentative"));
+  });
+}
+
+test("Follow opens the web invite regardless of opener, and never sends an RSVP", () => {
+  const app = calendar(new Map([["appointmentOpener", "classic"]]));
+  inviteMenu(app).children[3].click();
+  assert.equal(app.messages.at(-1).type, "open");
+  assert.equal(app.messages.at(-1).url, "https://outlook.office.com/calendar/item/invite%2Fid");
+  assert.equal(app.get("toast").textContent, "Choose Follow in Outlook on the web.");
+  assert.ok(!app.messages.some((m) => m.type === "respondToEvent"));
+  assert.equal(inviteMenu(app, { ...invite, webLink: null }).children[3].attributes.disabled, true);
+});
+
+function contrast(first, second) {
+  const luminance = (hex) => {
+    const rgb = hex.slice(1).match(/../g).map((part) => {
+      const value = parseInt(part, 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+  };
+  const values = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
+test("all Outlook category presets keep readable text on solid and tentative fills in both themes", () => {
+  const app = calendar();
+  for (const isDark of [false, true]) {
+    app.setDark(isDark);
+    for (let preset = 0; preset < 25; preset++) {
+      const colors = app.read(`state.categories = { Work: "Preset${preset}" }; colorVars({ category: "Work" })`);
+      for (const foreground of ["--ink", "--ink-2"]) {
+        for (const background of ["--fill", "--fill-2"]) {
+          const ratio = contrast(colors[foreground], colors[background]);
+          assert.ok(ratio >= 4.5, `Preset${preset}, dark=${isDark}: ${foreground}/${background} is ${ratio.toFixed(2)}:1`);
+        }
+      }
+    }
+  }
+});
+
+test("missing and unknown categories use Outlook blue without changing category assignments", () => {
+  const app = calendar();
+  for (const isDark of [false, true]) {
+    app.setDark(isDark);
+    app.read('state.categories = { Blue: "Preset7", None: "None", Unknown: "Preset99", Invalid: "Other", Lowercase: "preset7" }');
+    const blue = JSON.stringify(app.read('colorVars({ category: "Blue" })'));
+    for (const category of [null, "Missing", "None", "Unknown", "Invalid", "Lowercase"]) {
+      assert.equal(JSON.stringify(app.read(`colorVars({ category: ${JSON.stringify(category)} })`)), blue);
+    }
+    assert.equal(app.read("state.categories.Unknown"), "Preset99");
+  }
+});
+
+test("switching system theme recolors timed and all-day events in place without reloading", async () => {
+  const app = calendar();
+  await app.reply([{ ...timed, category: "Work" }, { ...allDay, category: "Work" }]);
+  app.read('state.categories = { Work: "Preset2" }; render()');
+  const timedCard = () => app.get("scroller").children[0].children.find((c) => c.className.split(" ").includes("event"));
+  const lightFill = timedCard().style["--fill"];
+  const cachedEvents = app.read("state.events");
+  const count = app.messages.length;
+  app.setDark(true);
+  assert.notEqual(timedCard().style["--fill"], lightFill);
+  assert.equal(app.get("allDay").children[0].style["--fill"], timedCard().style["--fill"]);
+  assert.equal(app.get("allDay").children[0].style["--ink"], "#ffffff");
+  app.setDark(false);
+  assert.equal(timedCard().style["--fill"], lightFill);
+  assert.equal(app.get("allDay").children[0].style["--fill"], lightFill);
+  assert.equal(app.read("state.events"), cachedEvents);
+  assert.equal(app.messages.length, count);
 });
